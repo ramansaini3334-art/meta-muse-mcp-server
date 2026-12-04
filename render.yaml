@@ -1,0 +1,19 @@
+# Render deployment (primary host — free Node web service).
+# In the Render dashboard: New -> Web Service -> connect this repo.
+# Set MODEL_API_KEY as a secret environment variable in the dashboard
+# (it will prompt you because sync: false). Render injects PORT automatically.
+services:
+  - type: web
+    name: meta-muse-mcp-server
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: MODEL_API_KEY
+        sync: false
