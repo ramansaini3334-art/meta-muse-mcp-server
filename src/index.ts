@@ -6,6 +6,8 @@
  * - GET  /mcp   — server-to-client notification stream for an existing session.
  * - DELETE /mcp — terminate a session.
  * - GET  /health — liveness check (no auth, no upstream call, no key material).
+ * - GET  /models — diagnostic: lists the model IDs this API key can use
+ *   (proxies upstream GET /v1/models; returns IDs only, no key material).
  * - GET  /      — service info.
  *
  * SECURITY:
@@ -110,6 +112,35 @@ app.get("/health", (_req: Request, res: Response) => {
     uptimeSeconds: Math.round(process.uptime()),
     timestamp: new Date().toISOString(),
   });
+});
+
+// Diagnostic: list the model IDs this API key can use. Proxies upstream
+// GET /v1/models with the server's key and returns IDs only — no key
+// material ever leaves the server. Used to diagnose model_not_found (404).
+app.get("/models", async (_req: Request, res: Response) => {
+  try {
+    const upstream = await fetch(`${config.baseUrl}/models`, {
+      headers: { Authorization: `Bearer ${config.modelApiKey}` },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!upstream.ok) {
+      res.status(upstream.status).json({
+        error: `Upstream GET /models failed (HTTP ${upstream.status}).`,
+        configuredModel: config.model,
+      });
+      return;
+    }
+    const data = (await upstream.json()) as { data?: Array<{ id?: unknown }> };
+    const ids = Array.isArray(data.data)
+      ? data.data.map((m) => m?.id).filter((id): id is string => typeof id === "string")
+      : [];
+    res.json({ configuredModel: config.model, models: ids, count: ids.length });
+  } catch {
+    res.status(502).json({
+      error: "Could not reach the Meta API for GET /models.",
+      configuredModel: config.model,
+    });
+  }
 });
 
 function badSession(res: Response): void {
