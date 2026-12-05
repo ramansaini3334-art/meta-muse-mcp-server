@@ -19,9 +19,10 @@
  *   developer messages set standing rules and take precedence over `system`.
  *
  * SECURITY: the API key is sent only in the Authorization header. It is
- * never included in error messages, logs, or responses. Upstream error
- * bodies are NOT forwarded verbatim (they could contain request echoes);
- * only the HTTP status and a short safe message are surfaced.
+ * never included in error messages, logs, or responses. From upstream
+ * error bodies only the standard `error.code` / `error.message` fields
+ * are surfaced (truncated); the raw body is never forwarded, since it
+ * could contain request echoes.
  */
 
 import type { ServerConfig } from "./config.js";
@@ -138,8 +139,30 @@ export class MuseClient {
           };
         }
 
-        // Error path: map status to a safe message. Never forward the body.
+        // Error path: read the upstream error object once and surface only
+        // its standard code/message fields (never the raw body, never the key).
         const status = res.status;
+        let upstreamCode: string | null = null;
+        let upstreamMessage: string | null = null;
+        try {
+          const errText = await res.text();
+          const parsed = JSON.parse(errText) as {
+            error?: { code?: unknown; message?: unknown };
+          };
+          if (parsed && typeof parsed === "object" && parsed.error && typeof parsed.error === "object") {
+            if (typeof parsed.error.code === "string") upstreamCode = parsed.error.code;
+            if (typeof parsed.error.message === "string") {
+              upstreamMessage = parsed.error.message.slice(0, 300);
+            }
+          }
+        } catch {
+          // Unparseable error body; fall back to status-only messages below.
+        }
+        const detail =
+          `${upstreamCode ? `, ${upstreamCode}` : ""}` +
+          `${upstreamMessage ? `: ${upstreamMessage}` : ""}`;
+        // Server-side log for Railway logs (no key, no raw body).
+        console.error(`[muse-api] upstream error HTTP ${status}${detail}`);
         if (status === 401 || status === 403) {
           throw new MuseApiError(
             "Meta API authentication failed. Check that MODEL_API_KEY is a valid key " +
@@ -150,7 +173,7 @@ export class MuseClient {
         }
         if (status === 400) {
           throw new MuseApiError(
-            "Meta API rejected the request (HTTP 400). The request was invalid; this is a server-side issue, not your input.",
+            `Meta API rejected the request (HTTP 400${detail}). The request was invalid; this is a server-side issue, not your input.`,
             status,
             false,
           );
@@ -169,7 +192,7 @@ export class MuseClient {
           );
         } else {
           throw new MuseApiError(
-            `Meta API request failed (HTTP ${status}).`,
+            `Meta API request failed (HTTP ${status}${detail}).`,
             status,
             false,
           );
